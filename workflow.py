@@ -30,7 +30,7 @@ logging.basicConfig(level=logging.INFO)
 def step1_load_dataset(
     limit: int | None = 100,
     use_sample_data: bool = False,
-    dataset_source: Literal["bloomberg", "yahoo"] = "bloomberg",
+    dataset_source: Literal["bloomberg", "yahoo", "sp500", "combined"] = "bloomberg",
 ):
     """Load a financial news dataset.
     
@@ -69,6 +69,34 @@ def step1_load_dataset(
             )
 
             df = load_financial_news_data(limit=limit)
+        elif dataset_source == "sp500":
+            from src.utils.data.load_sp500_earnings_transcripts import (
+                load_sp500_earnings_transcripts,
+            )
+
+            df = load_sp500_earnings_transcripts(limit=limit)
+        elif dataset_source == "combined":
+            from src.utils.data.load_bloomberg_dataset import load_bloomberg_data
+            from src.utils.data.load_financial_news_dataset import (
+                load_financial_news_data,
+            )
+            from src.utils.data.load_sp500_earnings_transcripts import (
+                load_sp500_earnings_transcripts,
+            )
+
+            bloomberg_df = load_bloomberg_data(limit=limit)
+            bloomberg_df = bloomberg_df.copy()
+            bloomberg_df["dataset_source"] = "bloomberg"
+
+            yahoo_df = load_financial_news_data(limit=limit)
+            yahoo_df = yahoo_df.copy()
+            yahoo_df["dataset_source"] = "yahoo"
+
+            sp500_df = load_sp500_earnings_transcripts(limit=limit)
+            sp500_df = sp500_df.copy()
+            sp500_df["dataset_source"] = "sp500_earnings"
+
+            df = pd.concat([bloomberg_df, yahoo_df, sp500_df], ignore_index=True)
         else:
             raise ValueError(f"Unsupported dataset source: {dataset_source}")
         print(f"\nLoaded {len(df)} articles")
@@ -82,15 +110,24 @@ def step1_load_dataset(
         return df
     
     except Exception as e:
-        dataset_name = "Bloomberg" if dataset_source == "bloomberg" else "Yahoo Finance"
+        dataset_name = {
+            "bloomberg": "Bloomberg",
+            "yahoo": "Yahoo Finance",
+            "sp500": "SP500 Earnings Transcripts",
+            "combined": "Combined (Bloomberg + Yahoo + SP500 Earnings)",
+        }.get(dataset_source, dataset_source)
         print(f"\n{'!'*70}")
         print(f"ERROR: Unable to load {dataset_name} dataset")
         print(f"{'!'*70}")
         print(f"Error: {e}")
         if dataset_source == "bloomberg":
             print("\nThe Bloomberg dataset has known compression issues.")
-        else:
+        elif dataset_source == "yahoo":
             print("\nThe Yahoo Finance dataset requires .xz files to be downloaded.")
+        elif dataset_source == "sp500":
+            print("\nThe SP500 dataset is loaded from HuggingFace.")
+        else:
+            print("\nBoth datasets must be available to build a combined corpus.")
         print("\nOPTIONS:")
         print("1. Use sample data for testing:")
         print("   python workflow.py full 100 --sample")
@@ -153,6 +190,13 @@ async def step2_preprocess(
         'news_outlet',
         'url',
         'mentioned_companies',
+        'ticker',
+        'company',
+        'quarter',
+        'year',
+        'fiscal_year',
+        'fiscal_quarter',
+        'dataset_source',
     ]:
         if col in df.columns:
             metadata_cols.append(col)
@@ -307,7 +351,7 @@ async def run_full_pipeline(
     num_articles: int = 100,
     skip_steps: list[int] | None = None,
     use_sample_data: bool = False,
-    dataset_source: Literal["bloomberg", "yahoo"] = "bloomberg",
+    dataset_source: Literal["bloomberg", "yahoo", "sp500", "combined"] = "bloomberg",
 ):
     """Run the complete pipeline.
     
@@ -355,6 +399,41 @@ async def run_full_pipeline(
             "mentioned_companies",
         ]
         collection_description = "Yahoo Finance news articles (2017-2023)"
+    elif dataset_source == "sp500":
+        output_path = "sp500_earnings_vectors.parquet"
+        collection_name = "sp500_earnings_transcripts"
+        metadata_fields = [
+            "title",
+            "date",
+            "category",
+            "ticker",
+            "company",
+            "quarter",
+            "year",
+            "dataset_source",
+        ]
+        collection_description = "SP500 earnings call transcripts"
+    elif dataset_source == "combined":
+        output_path = "financial_news_combined_vectors.parquet"
+        collection_name = "financial_news_combined"
+        metadata_fields = [
+            "title",
+            "date",
+            "category",
+            "source_domain",
+            "news_outlet",
+            "url",
+            "mentioned_companies",
+            "ticker",
+            "company",
+            "quarter",
+            "year",
+            "dataset_source",
+        ]
+        collection_description = (
+            "Combined Bloomberg (2006-2013) + Yahoo Finance (2017-2023) + "
+            "SP500 earnings transcripts"
+        )
 
     if 2 not in skip_steps:
         if df is None:
@@ -392,7 +471,7 @@ async def run_full_pipeline(
 # INDIVIDUAL STEP RUNNERS
 # ============================================================================
 
-async def run_step(step_num: int, dataset_source: Literal["bloomberg", "yahoo"]):
+async def run_step(step_num: int, dataset_source: Literal["bloomberg", "yahoo", "sp500", "combined"]):
     """Run a single step of the pipeline.
     
     Args:
@@ -416,6 +495,41 @@ async def run_step(step_num: int, dataset_source: Literal["bloomberg", "yahoo"])
             "mentioned_companies",
         ]
         collection_description = "Yahoo Finance news articles (2017-2023)"
+    elif dataset_source == "sp500":
+        output_path = "sp500_earnings_vectors.parquet"
+        collection_name = "sp500_earnings_transcripts"
+        metadata_fields = [
+            "title",
+            "date",
+            "category",
+            "ticker",
+            "company",
+            "quarter",
+            "year",
+            "dataset_source",
+        ]
+        collection_description = "SP500 earnings call transcripts"
+    elif dataset_source == "combined":
+        output_path = "financial_news_combined_vectors.parquet"
+        collection_name = "financial_news_combined"
+        metadata_fields = [
+            "title",
+            "date",
+            "category",
+            "source_domain",
+            "news_outlet",
+            "url",
+            "mentioned_companies",
+            "ticker",
+            "company",
+            "quarter",
+            "year",
+            "dataset_source",
+        ]
+        collection_description = (
+            "Combined Bloomberg (2006-2013) + Yahoo Finance (2017-2023) + "
+            "SP500 earnings transcripts"
+        )
 
     if step_num == 1:
         step1_load_dataset(limit=100, dataset_source=dataset_source)
@@ -440,13 +554,19 @@ async def run_step(step_num: int, dataset_source: Literal["bloomberg", "yahoo"])
 # COMMAND LINE INTERFACE
 # ============================================================================
 
-def _parse_dataset_arg(args: list[str]) -> Literal["bloomberg", "yahoo"]:
+def _parse_dataset_arg(args: list[str]) -> Literal["bloomberg", "yahoo", "sp500", "combined"]:
     if "--dataset" in args:
         idx = args.index("--dataset")
         if idx + 1 < len(args):
-            return args[idx + 1].lower()  # type: ignore[return-value]
+            value = args[idx + 1].lower()
+            if value in {"bloomberg", "yahoo", "sp500", "combined"}:
+                return value  # type: ignore[return-value]
     if "--yahoo" in args:
         return "yahoo"
+    if "--sp500" in args:
+        return "sp500"
+    if "--combined" in args:
+        return "combined"
     return "bloomberg"
 
 
@@ -467,6 +587,11 @@ if __name__ == "__main__":
                 if dataset_source == "yahoo"
                 else "bloomberg_vectors.parquet"
             )
+            if dataset_source == "combined":
+                output_path = "financial_news_combined_vectors.parquet"
+            if dataset_source == "sp500":
+                output_path = "sp500_earnings_vectors.parquet"
+
             asyncio.run(step2_preprocess(df, output_path=output_path))
         
         elif command == "step3":
@@ -475,6 +600,11 @@ if __name__ == "__main__":
                 if dataset_source == "yahoo"
                 else "bloomberg_vectors.parquet"
             )
+            if dataset_source == "combined":
+                output_path = "financial_news_combined_vectors.parquet"
+            if dataset_source == "sp500":
+                output_path = "sp500_earnings_vectors.parquet"
+
             collection_name = (
                 "financial_news_yahoo"
                 if dataset_source == "yahoo"
@@ -493,6 +623,39 @@ if __name__ == "__main__":
                     "mentioned_companies",
                 ]
                 collection_description = "Yahoo Finance news articles (2017-2023)"
+            elif dataset_source == "sp500":
+                collection_name = "sp500_earnings_transcripts"
+                metadata_fields = [
+                    "title",
+                    "date",
+                    "category",
+                    "ticker",
+                    "company",
+                    "quarter",
+                    "year",
+                    "dataset_source",
+                ]
+                collection_description = "SP500 earnings call transcripts"
+            elif dataset_source == "combined":
+                collection_name = "financial_news_combined"
+                metadata_fields = [
+                    "title",
+                    "date",
+                    "category",
+                    "source_domain",
+                    "news_outlet",
+                    "url",
+                    "mentioned_companies",
+                    "ticker",
+                    "company",
+                    "quarter",
+                    "year",
+                    "dataset_source",
+                ]
+                collection_description = (
+                    "Combined Bloomberg (2006-2013) + Yahoo Finance (2017-2023) + "
+                    "SP500 earnings transcripts"
+                )
 
             asyncio.run(
                 step3_upload(
@@ -532,6 +695,8 @@ if __name__ == "__main__":
             print("  python workflow.py step4      # Test agent")
             print("  python workflow.py full [N]   # Run full pipeline with N articles")
             print("  python workflow.py full [N] --dataset yahoo")
+            print("  python workflow.py full [N] --dataset sp500")
+            print("  python workflow.py full [N] --dataset combined")
     
     else:
         # Interactive mode
@@ -545,6 +710,8 @@ if __name__ == "__main__":
         print("  python workflow.py full [N]     # Run full pipeline")
         print("  python workflow.py full N --sample  # Use sample data")
         print("  python workflow.py full [N] --dataset yahoo")
+        print("  python workflow.py full [N] --dataset sp500")
+        print("  python workflow.py full [N] --dataset combined")
         print("  python workflow.py sample [N]   # Generate sample data only")
         print("\nOr import functions in Python:")
         print("  from workflow import step1_load_dataset, step2_preprocess, ...")

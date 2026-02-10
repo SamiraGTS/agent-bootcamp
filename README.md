@@ -48,6 +48,33 @@ In that case you can verify that the API keys work by running integration tests 
 uv run --env-file .env pytest -sv tests/tool_tests/test_integration.py
 ```
 
+## Financial News Agent Datasets
+
+The workflow now supports four dataset modes:
+
+- Bloomberg Financial News (2006-2013)
+- Yahoo Finance Financial News (2017-2023)
+- SP500 earnings transcripts
+- Combined (Bloomberg + Yahoo Finance + SP500)
+
+Example using the Yahoo Finance dataset:
+
+```bash
+uv run --env-file .env python workflow.py full 100 --dataset yahoo
+```
+
+Example using the SP500 earnings transcripts dataset:
+
+```bash
+uv run --env-file .env python workflow.py full 100 --dataset sp500
+```
+
+Example using the combined dataset:
+
+```bash
+uv run --env-file .env python workflow.py full 100 --dataset combined
+```
+
 ## Reference Implementations
 
 For "Gradio App" reference implementations, running the script would print out a "public URL" ending in `gradio.live` (might take a few seconds to appear.) To access the gradio app with the full streaming capabilities, copy and paste this `gradio.live` URL into a new browser tab.
