@@ -144,9 +144,11 @@ class FinancialNewsAgent:
                 if len(turn_messages) > 0:
                     yield turn_messages
         else:
-            # Non-streaming mode - return final result
+            # Non-streaming mode - yield final result
             result = await agents.Runner.run(agent, input=query, session=session)
-            return result.final_output
+            # Convert final output to message format and yield
+            final_message = ChatMessage(role="assistant", content=result.final_output)
+            yield [final_message]
     
     async def close(self) -> None:
         """Close all async clients."""
