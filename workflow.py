@@ -13,6 +13,7 @@ Run this step-by-step or use individual functions as needed.
 import asyncio
 import logging
 from pathlib import Path
+from typing import Literal
 
 import pandas as pd
 from dotenv import load_dotenv
@@ -26,8 +27,12 @@ logging.basicConfig(level=logging.INFO)
 # STEP 1: Load Dataset
 # ============================================================================
 
-def step1_load_dataset(limit: int | None = 100, use_sample_data: bool = False):
-    """Load Bloomberg Financial News dataset.
+def step1_load_dataset(
+    limit: int | None = 100,
+    use_sample_data: bool = False,
+    dataset_source: Literal["bloomberg", "yahoo"] = "bloomberg",
+):
+    """Load a financial news dataset.
     
     Args:
         limit: Number of articles to load (None for all ~446K)
@@ -54,9 +59,18 @@ def step1_load_dataset(limit: int | None = 100, use_sample_data: bool = False):
         return df
     
     try:
-        from src.utils.data.load_bloomberg_dataset import load_bloomberg_data
-        
-        df = load_bloomberg_data(limit=limit)
+        if dataset_source == "bloomberg":
+            from src.utils.data.load_bloomberg_dataset import load_bloomberg_data
+
+            df = load_bloomberg_data(limit=limit)
+        elif dataset_source == "yahoo":
+            from src.utils.data.load_financial_news_dataset import (
+                load_financial_news_data,
+            )
+
+            df = load_financial_news_data(limit=limit)
+        else:
+            raise ValueError(f"Unsupported dataset source: {dataset_source}")
         print(f"\nLoaded {len(df)} articles")
         print(f"Columns: {df.columns.tolist()}")
         
@@ -68,11 +82,15 @@ def step1_load_dataset(limit: int | None = 100, use_sample_data: bool = False):
         return df
     
     except Exception as e:
+        dataset_name = "Bloomberg" if dataset_source == "bloomberg" else "Yahoo Finance"
         print(f"\n{'!'*70}")
-        print("ERROR: Unable to load Bloomberg dataset")
+        print(f"ERROR: Unable to load {dataset_name} dataset")
         print(f"{'!'*70}")
         print(f"Error: {e}")
-        print("\nThe Bloomberg dataset has known compression issues.")
+        if dataset_source == "bloomberg":
+            print("\nThe Bloomberg dataset has known compression issues.")
+        else:
+            print("\nThe Yahoo Finance dataset requires .xz files to be downloaded.")
         print("\nOPTIONS:")
         print("1. Use sample data for testing:")
         print("   python workflow.py full 100 --sample")
@@ -113,7 +131,7 @@ async def step2_preprocess(
     
     # Detect text column
     text_column = None
-    for col in ['text', 'content', 'article', 'body']:
+    for col in ['text', 'content', 'article', 'body', 'maintext']:
         if col in df.columns:
             text_column = col
             break
@@ -125,7 +143,17 @@ async def step2_preprocess(
     
     # Detect metadata columns
     metadata_cols = []
-    for col in ['date', 'title', 'category', 'author']:
+    for col in [
+        'date',
+        'title',
+        'category',
+        'author',
+        'authors',
+        'source_domain',
+        'news_outlet',
+        'url',
+        'mentioned_companies',
+    ]:
         if col in df.columns:
             metadata_cols.append(col)
     
@@ -152,7 +180,9 @@ async def step2_preprocess(
 async def step3_upload(
     data_path: str = "bloomberg_vectors.parquet",
     collection_name: str = "bloomberg_financial_news",
-    delete_existing: bool = True
+    delete_existing: bool = True,
+    metadata_fields: list[str] | None = None,
+    collection_description: str | None = None,
 ):
     """Upload preprocessed data to Weaviate.
     
@@ -173,7 +203,11 @@ async def step3_upload(
     
     try:
         # Upload
-        async with WeaviateUploader(collection_name=collection_name) as uploader:
+        async with WeaviateUploader(
+            collection_name=collection_name,
+            metadata_fields=metadata_fields,
+            collection_description=collection_description,
+        ) as uploader:
             # Create collection
             await uploader.create_collection(delete_existing=delete_existing)
             
@@ -272,7 +306,8 @@ async def step4_test_agent(queries: list[str] | None = None):
 async def run_full_pipeline(
     num_articles: int = 100,
     skip_steps: list[int] | None = None,
-    use_sample_data: bool = False
+    use_sample_data: bool = False,
+    dataset_source: Literal["bloomberg", "yahoo"] = "bloomberg",
 ):
     """Run the complete pipeline.
     
@@ -292,22 +327,50 @@ async def run_full_pipeline(
     
     # Step 1: Load
     if 1 not in skip_steps:
-        df = step1_load_dataset(limit=num_articles, use_sample_data=use_sample_data)
+        df = step1_load_dataset(
+            limit=num_articles,
+            use_sample_data=use_sample_data,
+            dataset_source=dataset_source,
+        )
     else:
         print("\nSkipping Step 1 (loading)")
         df = None
     
     # Step 2: Preprocess
+    output_path = "bloomberg_vectors.parquet"
+    collection_name = "bloomberg_financial_news"
+    metadata_fields = None
+    collection_description = None
+
+    if dataset_source == "yahoo":
+        output_path = "financial_news_vectors.parquet"
+        collection_name = "financial_news_yahoo"
+        metadata_fields = [
+            "title",
+            "date",
+            "category",
+            "source_domain",
+            "news_outlet",
+            "url",
+            "mentioned_companies",
+        ]
+        collection_description = "Yahoo Finance news articles (2017-2023)"
+
     if 2 not in skip_steps:
         if df is None:
             raise ValueError("Cannot preprocess without data. Remove step 1 from skip_steps.")
-        processed_df = await step2_preprocess(df)
+        processed_df = await step2_preprocess(df, output_path=output_path)
     else:
         print("\nSkipping Step 2 (preprocessing)")
     
     # Step 3: Upload
     if 3 not in skip_steps:
-        await step3_upload()
+        await step3_upload(
+            data_path=output_path,
+            collection_name=collection_name,
+            metadata_fields=metadata_fields,
+            collection_description=collection_description,
+        )
     else:
         print("\nSkipping Step 3 (upload)")
     
@@ -329,20 +392,44 @@ async def run_full_pipeline(
 # INDIVIDUAL STEP RUNNERS
 # ============================================================================
 
-async def run_step(step_num: int):
+async def run_step(step_num: int, dataset_source: Literal["bloomberg", "yahoo"]):
     """Run a single step of the pipeline.
     
     Args:
         step_num: Step number (1-4)
     """
+    output_path = "bloomberg_vectors.parquet"
+    collection_name = "bloomberg_financial_news"
+    metadata_fields = None
+    collection_description = None
+
+    if dataset_source == "yahoo":
+        output_path = "financial_news_vectors.parquet"
+        collection_name = "financial_news_yahoo"
+        metadata_fields = [
+            "title",
+            "date",
+            "category",
+            "source_domain",
+            "news_outlet",
+            "url",
+            "mentioned_companies",
+        ]
+        collection_description = "Yahoo Finance news articles (2017-2023)"
+
     if step_num == 1:
-        step1_load_dataset(limit=100)
+        step1_load_dataset(limit=100, dataset_source=dataset_source)
     elif step_num == 2:
         # Need to load data first
-        df = step1_load_dataset(limit=100)
-        await step2_preprocess(df)
+        df = step1_load_dataset(limit=100, dataset_source=dataset_source)
+        await step2_preprocess(df, output_path=output_path)
     elif step_num == 3:
-        await step3_upload()
+        await step3_upload(
+            data_path=output_path,
+            collection_name=collection_name,
+            metadata_fields=metadata_fields,
+            collection_description=collection_description,
+        )
     elif step_num == 4:
         await step4_test_agent()
     else:
@@ -353,21 +440,68 @@ async def run_step(step_num: int):
 # COMMAND LINE INTERFACE
 # ============================================================================
 
+def _parse_dataset_arg(args: list[str]) -> Literal["bloomberg", "yahoo"]:
+    if "--dataset" in args:
+        idx = args.index("--dataset")
+        if idx + 1 < len(args):
+            return args[idx + 1].lower()  # type: ignore[return-value]
+    if "--yahoo" in args:
+        return "yahoo"
+    return "bloomberg"
+
+
 if __name__ == "__main__":
     import sys
     
     if len(sys.argv) > 1:
         command = sys.argv[1]
+        dataset_source = _parse_dataset_arg(sys.argv)
         
         if command == "step1":
-            step1_load_dataset(limit=100)
+            step1_load_dataset(limit=100, dataset_source=dataset_source)
         
         elif command == "step2":
-            df = step1_load_dataset(limit=100)
-            asyncio.run(step2_preprocess(df))
+            df = step1_load_dataset(limit=100, dataset_source=dataset_source)
+            output_path = (
+                "financial_news_vectors.parquet"
+                if dataset_source == "yahoo"
+                else "bloomberg_vectors.parquet"
+            )
+            asyncio.run(step2_preprocess(df, output_path=output_path))
         
         elif command == "step3":
-            asyncio.run(step3_upload())
+            output_path = (
+                "financial_news_vectors.parquet"
+                if dataset_source == "yahoo"
+                else "bloomberg_vectors.parquet"
+            )
+            collection_name = (
+                "financial_news_yahoo"
+                if dataset_source == "yahoo"
+                else "bloomberg_financial_news"
+            )
+            metadata_fields = None
+            collection_description = None
+            if dataset_source == "yahoo":
+                metadata_fields = [
+                    "title",
+                    "date",
+                    "category",
+                    "source_domain",
+                    "news_outlet",
+                    "url",
+                    "mentioned_companies",
+                ]
+                collection_description = "Yahoo Finance news articles (2017-2023)"
+
+            asyncio.run(
+                step3_upload(
+                    data_path=output_path,
+                    collection_name=collection_name,
+                    metadata_fields=metadata_fields,
+                    collection_description=collection_description,
+                )
+            )
         
         elif command == "step4":
             asyncio.run(step4_test_agent())
@@ -376,7 +510,13 @@ if __name__ == "__main__":
             # Run full pipeline with limited data
             num = int(sys.argv[2]) if len(sys.argv) > 2 else 100
             use_sample = "--sample" in sys.argv or "-s" in sys.argv
-            asyncio.run(run_full_pipeline(num_articles=num, use_sample_data=use_sample))
+            asyncio.run(
+                run_full_pipeline(
+                    num_articles=num,
+                    use_sample_data=use_sample,
+                    dataset_source=dataset_source,
+                )
+            )
         
         elif command == "sample":
             # Generate sample data
@@ -391,6 +531,7 @@ if __name__ == "__main__":
             print("  python workflow.py step3      # Upload to Weaviate")
             print("  python workflow.py step4      # Test agent")
             print("  python workflow.py full [N]   # Run full pipeline with N articles")
+            print("  python workflow.py full [N] --dataset yahoo")
     
     else:
         # Interactive mode
@@ -403,6 +544,7 @@ if __name__ == "__main__":
         print("  python workflow.py step4        # Test agent")
         print("  python workflow.py full [N]     # Run full pipeline")
         print("  python workflow.py full N --sample  # Use sample data")
+        print("  python workflow.py full [N] --dataset yahoo")
         print("  python workflow.py sample [N]   # Generate sample data only")
         print("\nOr import functions in Python:")
         print("  from workflow import step1_load_dataset, step2_preprocess, ...")

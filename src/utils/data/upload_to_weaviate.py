@@ -4,6 +4,7 @@ This script creates a new Weaviate collection and uploads chunked/embedded docum
 """
 
 import asyncio
+import json
 import logging
 import os
 from typing import Any
@@ -24,7 +25,9 @@ class WeaviateUploader:
     def __init__(
         self,
         collection_name: str = "bloomberg_financial_news",
-        embedding_dimension: int | None = None
+        embedding_dimension: int | None = None,
+        metadata_fields: list[str] | None = None,
+        collection_description: str | None = None,
     ):
         """Initialize uploader.
         
@@ -34,6 +37,11 @@ class WeaviateUploader:
         """
         self.collection_name = collection_name
         self.embedding_dimension = embedding_dimension  # Will be set from data if None
+        self.metadata_fields = metadata_fields or ["title", "date", "category"]
+        self.collection_description = (
+            collection_description
+            or "Financial news articles from Bloomberg (2006-2013)"
+        )
         self.logger = logging.getLogger(__name__)
         
         # Load configs
@@ -71,46 +79,40 @@ class WeaviateUploader:
         
         # Create collection with schema
         self.logger.info(f"Creating collection: {self.collection_name}")
-        
+
+        properties = [
+            Property(
+                name="text",
+                data_type=DataType.TEXT,
+                description="Chunked article text",
+            ),
+            Property(
+                name="doc_id",
+                data_type=DataType.INT,
+                description="Original document ID",
+            ),
+            Property(
+                name="chunk_index",
+                data_type=DataType.INT,
+                description="Index of chunk within document",
+            ),
+        ]
+
+        for field in self.metadata_fields:
+            properties.append(
+                Property(
+                    name=field,
+                    data_type=DataType.TEXT,
+                    description=f"{field} metadata",
+                    skip_vectorization=True,
+                )
+            )
+
         await self.client.collections.create(
             name=self.collection_name,
-            description="Financial news articles from Bloomberg (2006-2013)",
+            description=self.collection_description,
             vectorizer_config=Configure.Vectorizer.none(),  # We provide pre-computed vectors
-            properties=[
-                Property(
-                    name="text",
-                    data_type=DataType.TEXT,
-                    description="Chunked article text"
-                ),
-                Property(
-                    name="doc_id",
-                    data_type=DataType.INT,
-                    description="Original document ID"
-                ),
-                Property(
-                    name="chunk_index",
-                    data_type=DataType.INT,
-                    description="Index of chunk within document"
-                ),
-                Property(
-                    name="title",
-                    data_type=DataType.TEXT,
-                    description="Article title",
-                    skip_vectorization=True
-                ),
-                Property(
-                    name="date",
-                    data_type=DataType.TEXT,
-                    description="Publication date",
-                    skip_vectorization=True
-                ),
-                Property(
-                    name="category",
-                    data_type=DataType.TEXT,
-                    description="Article category",
-                    skip_vectorization=True
-                ),
-            ]
+            properties=properties,
         )
         
         self.logger.info(f"Collection {self.collection_name} created successfully")
@@ -152,11 +154,11 @@ class WeaviateUploader:
                 "doc_id": int(row.get("doc_id", idx)),
                 "chunk_index": int(row.get("chunk_index", 0)),
             }
-            
+
             # Add optional metadata
-            for field in ["title", "date", "category"]:
+            for field in self.metadata_fields:
                 if field in row and pd.notna(row[field]):
-                    properties[field] = str(row[field])
+                    properties[field] = _serialize_metadata_value(row[field])
             
             # Prepare vector
             vector = row["embedding"]
@@ -230,6 +232,12 @@ class WeaviateUploader:
         
         self.logger.info(f"Collection stats: {stats}")
         return stats
+
+
+def _serialize_metadata_value(value: Any) -> str:
+    if isinstance(value, (list, dict)):
+        return json.dumps(value, ensure_ascii=True)
+    return str(value)
 
 
 async def main():
