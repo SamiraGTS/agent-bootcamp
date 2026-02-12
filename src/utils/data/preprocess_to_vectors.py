@@ -164,7 +164,8 @@ class FinancialNewsPreprocessor:
         df: pd.DataFrame,
         text_column: str = "text",
         metadata_columns: list[str] | None = None,
-        output_path: str | None = None
+        output_path: str | None = None,
+        batch_size: int = 100,
     ) -> pd.DataFrame:
         """Complete preprocessing pipeline: chunk + embed.
         
@@ -181,7 +182,10 @@ class FinancialNewsPreprocessor:
         chunked_df = self.chunk_dataframe(df, text_column, metadata_columns)
         
         # Step 2: Generate embeddings
-        embeddings = await self.generate_embeddings(chunked_df["text"].tolist())
+        embeddings = await self.generate_embeddings(
+            chunked_df["text"].tolist(),
+            batch_size=batch_size,
+        )
         chunked_df["embedding"] = embeddings
         
         # Step 3: Save if requested
